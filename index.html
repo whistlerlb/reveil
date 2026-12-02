@@ -280,6 +280,7 @@ async function lire() {
   afficherVersion();
   $("carteMesure").style.display = versionReveil >= 10 ? "" : "none";
   horaires = { c, rs, rw, o, vd };
+  calculer();
   $("coucher").value = minToTime(c);
   $("rs").value = minToTime(rs);
   $("rw").value = minToTime(rw);
