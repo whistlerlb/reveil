@@ -30,12 +30,13 @@ jobs:
 
   idf:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.5.1
+    container: espressif/idf:release-v5.5   # même branche ESP-IDF que l'Arduino 3.3.12 (release/v5.5)
     steps:
       - uses: actions/checkout@v4
       - name: Compiler (ESP-IDF, économie d'énergie)
         shell: bash
         run: |
+          git config --global --add safe.directory "*"
           . $IDF_PATH/export.sh
           ( echo '#include "Arduino.h"'; echo '#line 1 "reveil.ino"'; cat firmware/reveil/reveil.ino ) > firmware-idf/main/main.cpp
           cd firmware-idf
