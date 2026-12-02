@@ -1,4 +1,5 @@
-// Réveil enfants — v14
+// Réveil enfants — v15
+// v15 : identique à la v14 (numéro avancé pour pouvoir l'installer sans fil après un retour par câble).
 // v14 : pendant une connexion, la radio ne dort plus (connexion stable malgré l'horloge interne moins précise) ;
 //       la veille reprend dès la déconnexion. Étalonnage plus long de l'horloge interne.
 // v13 : horloge de veille du Bluetooth = oscillateur interne (le quartz principal s'éteint en veille).
@@ -79,7 +80,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 14;
+const int VERSION = 15;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -544,7 +545,7 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v14");
+  Serial.println("Réveil enfants v15");
 
   initLed();
   ecrireLed(0, 0, 0);
