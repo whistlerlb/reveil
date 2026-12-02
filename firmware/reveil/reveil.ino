@@ -1,4 +1,5 @@
-// Réveil enfants — v9
+// Réveil enfants — v10
+// v10 : mode mesure de consommation (pm=e|r|o|v : état imposé 3 min, même après déconnexion ; pm=0 : arrêt).
 // v9 : nom propre à chaque réveil et étalonnage de la batterie propre à chaque carte, réglables depuis la page
 //      (gardés en mémoire : un seul programme pour tous les réveils).
 // v8 : test de la compilation automatique par GitHub (aucun changement de fonctionnement).
@@ -60,7 +61,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 9;
+const int VERSION = 10;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -316,6 +317,10 @@ void appliquer(const String& cle, const String& val) {
     apercu = (val == "r") ? ROUGE : (val == "o") ? ORANGE : (val == "v") ? VERT : -1;
     finApercu = millis() + 5000;
   }
+  else if (cle == "pm") {                 // mesure de consommation : état imposé pendant 3 minutes
+    apercu = (val == "e") ? ETEINT : (val == "r") ? ROUGE : (val == "o") ? ORANGE : (val == "v") ? VERT : -1;
+    finApercu = millis() + 180000UL;
+  }
 }
 
 class CaracCallbacks : public BLECharacteristicCallbacks {
@@ -399,7 +404,7 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v9");
+  Serial.println("Réveil enfants v10");
 
   ledcAttach(PIN_R, 5000, PWM_BITS);
   ledcAttach(PIN_G, 5000, PWM_BITS);

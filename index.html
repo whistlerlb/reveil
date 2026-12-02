@@ -42,6 +42,13 @@
   .onglets button.actif { background:var(--acc); color:#fff; }
   input[type=text] { font-size:17px; padding:6px 8px; border-radius:8px; border:1px solid var(--bord);
     background:var(--bg); color:var(--txt); flex:1; min-width:0; }
+  table.mes { width:100%; border-collapse:collapse; font-size:14px; margin:8px 0; }
+  table.mes td { padding:6px 4px; border-bottom:1px solid var(--bord); vertical-align:middle; }
+  table.mes td.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  table.mes input { width:76px; font-size:16px; padding:4px 6px; }
+  .etape { border:1px solid var(--bord); border-radius:10px; padding:10px 12px; margin:8px 0; }
+  .etape.active { border-color:var(--acc); }
+  .etape .t { font-weight:600; font-size:15px; }
   #msg { text-align:center; color:var(--mut); min-height:22px; margin-top:12px; }
 </style>
 </head>
@@ -129,6 +136,18 @@
         </div>
       </div>
 
+      <div class="card" id="carteMesure" style="display:none">
+        <h2>Mesure de consommation</h2>
+        <p class="petit">Multimètre en série sur le fil + de la batterie (calibre 200 mA), USB débranché.
+          Pour chaque étape : appuyez sur « Lancer », attendez 20 à 30 s, puis tapez la valeur la plus fréquente en mA.</p>
+        <div id="etapes"></div>
+        <div class="row"><label for="capa">Capacité de la batterie (mAh, sur l'étiquette)</label>
+          <input type="number" id="capa" min="100" max="5000" step="10" value="600"></div>
+        <table class="mes" id="resultats"></table>
+        <div class="row"><button class="mini" id="btnCopier">Copier les résultats</button>
+          <button class="mini" id="btnEffacer">Tout effacer</button></div>
+      </div>
+
       <div class="card" id="carteMaj" style="display:none">
         <h2>Mise à jour du réveil</h2>
         <p class="petit" id="versionInfo"></p>
@@ -149,7 +168,7 @@ const CHAR    = "6f1c0002-3b7a-4c55-9a2e-7d1e5a0c0001";
 const OTA     = "6f1c0003-3b7a-4c55-9a2e-7d1e5a0c0001";
 const ETATS = ["éteint", "rouge", "orange", "vert", "heure inconnue"];
 const $ = id => document.getElementById(id);
-let carac = null, caracMaj = null, versionReveil = 0, majEnCours = false, enLigne = null, siesteActive = false, siesteReste = 0, minuteur = null;
+let appareil = null, deconnexionVoulue = false, carac = null, caracMaj = null, versionReveil = 0, majEnCours = false, enLigne = null, siesteActive = false, siesteReste = 0, minuteur = null;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const pad = n => String(n).padStart(2, "0");
 const minToTime = m => pad(Math.floor(m / 60)) + ":" + pad(m % 60);
@@ -259,6 +278,8 @@ async function lire() {
   versionReveil = version || 3;
   if (champs.length > 13) afficherBatterie(mv, bas === 1);
   afficherVersion();
+  $("carteMesure").style.display = versionReveil >= 10 ? "" : "none";
+  horaires = { c, rs, rw, o, vd };
   $("coucher").value = minToTime(c);
   $("rs").value = minToTime(rs);
   $("rw").value = minToTime(rw);
@@ -276,8 +297,10 @@ async function connecter() {
     msg("Recherche…");
     const device = await navigator.bluetooth.requestDevice({
       filters: [{ services: [SERVICE] }, { namePrefix: "Reveil" }], optionalServices: [SERVICE] });
+    appareil = device;
     device.addEventListener("gattserverdisconnected", () => {
       clearInterval(minuteur);
+      if (deconnexionVoulue) { $("etat").textContent = "Déconnecté (mesure en cours)"; return; }
       $("etat").textContent = "Déconnecté";
       $("reglages").style.display = "none";
       $("btnCo").style.display = "";
@@ -286,10 +309,7 @@ async function connecter() {
       if (majEnCours) $("majInfo").textContent = "Connexion perdue pendant la mise à jour : le réveil garde l'ancienne version.";
       majEnCours = false;
     });
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(SERVICE);
-    carac = await service.getCharacteristic(CHAR);
-    caracMaj = await service.getCharacteristic(OTA).catch(() => null);   // absente avant la v4
+    await ouvrirGatt();
     $("carteMaj").style.display = caracMaj ? "" : "none";
     await synchroHeure();                         // heure + fuseau à chaque connexion
     await lire();
@@ -300,6 +320,13 @@ async function connecter() {
   } catch (e) {
     msg("Erreur : " + e.message);
   }
+}
+
+async function ouvrirGatt() {
+  const server = await appareil.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  carac = await service.getCharacteristic(CHAR);
+  caracMaj = await service.getCharacteristic(OTA).catch(() => null);   // absente avant la v4
 }
 
 async function enregistrer() {
@@ -433,6 +460,88 @@ function onglet(nom) {
   $("tabReveil").classList.toggle("actif", !r);
   $("tabReglages").classList.toggle("actif", r);
 }
+// ---------- Assistant de mesure de consommation ----------
+let horaires = null, etapeActive = -1;
+const ETAPES = [
+  { k: "e", nom: "LED éteinte", aide: "Le réveil s'éteint et le téléphone se déconnecte : c'est la consommation de base (puce + Bluetooth)." },
+  { k: "r", nom: "Rouge de nuit", aide: "Rouge à votre luminosité de nuit, téléphone déconnecté." },
+  { k: "o", nom: "Orange", aide: "Orange à votre luminosité, téléphone déconnecté." },
+  { k: "v", nom: "Vert", aide: "Vert à votre luminosité, téléphone déconnecté." },
+  { k: "c", nom: "Connecté", aide: "LED éteinte, page ouverte et connectée : coût d'une connexion." },
+];
+const CLE_MES = "reveil-mesures";
+function lireMesures() { try { return JSON.parse(localStorage.getItem(CLE_MES)) || {}; } catch (e) { return {}; } }
+function ecrireMesures(m) { try { localStorage.setItem(CLE_MES, JSON.stringify(m)); } catch (e) {} }
+let mesures = lireMesures();
+
+function dessinerEtapes() {
+  $("etapes").innerHTML = ETAPES.map((e, i) => `
+    <div class="etape${i === etapeActive ? " active" : ""}">
+      <div class="row" style="margin:0"><span class="t">${i + 1}. ${e.nom}</span>
+        <button class="mini" data-lancer="${i}">${i === etapeActive ? "En cours…" : "Lancer"}</button></div>
+      <p class="petit">${e.aide}</p>
+      <div class="row" style="margin:4px 0 0"><label for="m_${e.k}">Courant mesuré (mA)</label>
+        <input type="number" id="m_${e.k}" step="0.1" min="0" max="500" value="${mesures[e.k] ?? ""}"></div>
+    </div>`).join("");
+  $("etapes").querySelectorAll("button[data-lancer]").forEach(b => b.onclick = () => lancerEtape(+b.dataset.lancer));
+  ETAPES.forEach(e => $("m_" + e.k).oninput = () => {
+    const v = parseFloat(String($("m_" + e.k).value).replace(",", "."));
+    if (isNaN(v)) delete mesures[e.k]; else mesures[e.k] = v;
+    ecrireMesures(mesures); calculer();
+  });
+  calculer();
+}
+
+async function lancerEtape(i) {
+  const e = ETAPES[i];
+  try {
+    if (!appareil) return;
+    if (!appareil.gatt.connected) {
+      msg("Reconnexion…"); await ouvrirGatt(); deconnexionVoulue = false;
+      clearInterval(minuteur); minuteur = setInterval(() => lire().catch(() => {}), 30000);
+      await lire();
+    }
+    etapeActive = i; dessinerEtapes();
+    await envoyer("pm", e.k === "c" ? "e" : e.k);
+    if (e.k === "c") { msg("Étape 5 : restez sur cette page, lisez le multimètre après 20 s."); return; }
+    deconnexionVoulue = true;
+    appareil.gatt.disconnect();                      // mesure sans connexion ; l'état tient 3 minutes
+    msg("Étape " + (i + 1) + " : déconnecté. Lisez le multimètre après 20 s, puis tapez la valeur.");
+  } catch (err) { msg("Erreur : " + err.message); }
+}
+
+function calculer() {
+  const m = mesures, t = $("resultats"), f = x => x.toFixed(1).replace(".", ",");
+  const lignes = [];
+  if (m.e != null) {
+    lignes.push(["Base (puce + Bluetooth)", f(m.e) + " mA"]);
+    for (const [k, n] of [["r", "LED rouge de nuit"], ["o", "LED orange"], ["v", "LED vert"]])
+      if (m[k] != null) lignes.push([n, "+" + f(Math.max(0, m[k] - m.e)) + " mA"]);
+    if (m.c != null) lignes.push(["Connexion au téléphone", "+" + f(Math.max(0, m.c - m.e)) + " mA"]);
+  }
+  if (horaires && ["e", "r", "o", "v"].every(k => m[k] != null)) {
+    // une journée type avec vos horaires (semaine), sans connexion
+    const ho = horaires.o / 60, hv = horaires.vd / 60;
+    let nuit = ((horaires.rs - horaires.o - horaires.c) % 1440 + 1440) % 1440 / 60;
+    const eteint = Math.max(0, 24 - nuit - ho - hv);
+    const moy = (nuit * m.r + ho * m.o + hv * m.v + eteint * m.e) / 24;
+    const capa = +$("capa").value || 600, jours = capa * 0.85 / moy / 24;
+    lignes.push(["Moyenne sur une journée type", f(moy) + " mA"]);
+    lignes.push(["Autonomie estimée (" + capa + " mAh)", jours < 2 ? Math.round(jours * 24) + " h" : f(jours) + " jours"]);
+  }
+  t.innerHTML = lignes.map(([a, b]) => `<tr><td>${a}</td><td class="n">${b}</td></tr>`).join("");
+}
+$("capa").oninput = calculer;
+$("btnCopier").onclick = async () => {
+  const txt = "Mesures réveil (" + $("titre").textContent + ", " + ($("batDetail").textContent || "") + ")\n" +
+    ETAPES.map((e, i) => (i + 1) + ". " + e.nom + " : " + (mesures[e.k] ?? "—") + " mA").join("\n") + "\n" +
+    [...$("resultats").rows].map(r => r.cells[0].textContent + " : " + r.cells[1].textContent).join("\n");
+  try { await navigator.clipboard.writeText(txt); msg("Résultats copiés : collez-les dans la conversation avec Claude."); }
+  catch (e) { msg(txt); }
+};
+$("btnEffacer").onclick = () => { mesures = {}; ecrireMesures(mesures); etapeActive = -1; dessinerEtapes(); };
+dessinerEtapes();
+
 $("tabReveil").onclick = () => onglet("reveil");
 $("tabReglages").onclick = () => onglet("reglages");
 
