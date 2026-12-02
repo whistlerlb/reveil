@@ -1,4 +1,6 @@
-// Réveil enfants — v11
+// Réveil enfants — v12
+// v12 : deux plages horaires « Bluetooth coupé » réglables (b1 / b2 = actif,début,fin en minutes, 12 h au plus),
+//       déconnexion automatique d'un téléphone inactif depuis 3 minutes.
 // v11 : économie d'énergie. Compilé avec ESP-IDF (dossier firmware-idf) : veille légère automatique,
 //       radio Bluetooth en veille entre les annonces, LED pilotée pour rester allumée pendant la veille,
 //       annonces Bluetooth toutes les 1 à 1,25 s, boucle au repos quand la LED ne change pas.
@@ -73,7 +75,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 11;
+const int VERSION = 12;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -125,6 +127,15 @@ volatile int majEtat = 0;     // 0 rien, 1 en cours, 2 réussie, -1 erreur
 volatile size_t majRecu = 0;
 size_t majTaille = 0;
 unsigned long redemarrage = 0;
+
+// Bluetooth : plages de coupure et connexion
+struct Plage { uint8_t actif; uint16_t debut, fin; };
+Plage plages[2] = {{0, 23 * 60, 5 * 60}, {0, 9 * 60, 16 * 60}};
+volatile bool connecte = false;
+volatile unsigned long derniereAction = 0;   // dernière écriture du téléphone (millis)
+bool btCoupe = false;
+const unsigned long INACTIVITE_MS = 180000UL;  // 3 min sans action : on déconnecte le téléphone
+BLEServer* serveur = nullptr;
 
 
 // ---------- Heure et fuseau ----------
@@ -223,6 +234,7 @@ void charger() {
   }
   batEtalon = prefs.getFloat("etal", 1.0f);
   if (batEtalon < 0.8f || batEtalon > 1.2f) batEtalon = 1.0f;
+  if (prefs.getBytesLength("btc") == sizeof(plages)) prefs.getBytes("btc", plages, sizeof(plages));
   String n = prefs.getString("nom", "");
   if (n.length()) copier(nomReveil, sizeof(nomReveil), n);
 }
@@ -234,19 +246,48 @@ void enregistrer() {
 
 // ---------- Bluetooth ----------
 
+bool dansPlageCoupure() {
+  if (!heureConnue()) return false;       // heure inconnue : le Bluetooth reste actif pour la recevoir
+  time_t t = time(nullptr);
+  struct tm tm;
+  localtime_r(&t, &tm);
+  int m = tm.tm_hour * 60 + tm.tm_min;
+  for (auto& p : plages) if (p.actif && dans(m, p.debut, p.fin)) return true;
+  return false;
+}
+
+void gererBluetooth() {
+  // téléphone oublié connecté : on le déconnecte après 3 minutes sans action (pas pendant une mise à jour)
+  if (connecte && majEtat != 1 && millis() - derniereAction > INACTIVITE_MS && serveur) {
+    Serial.println("Téléphone inactif : déconnexion");
+    serveur->disconnect(serveur->getConnId());
+    derniereAction = millis();
+  }
+  // plages « Bluetooth coupé » : plus d'annonces, la puce dort davantage
+  bool coupe = dansPlageCoupure() && !connecte && majEtat != 1;
+  if (coupe != btCoupe) {
+    btCoupe = coupe;
+    if (coupe) { BLEDevice::stopAdvertising(); Serial.println("Bluetooth coupé (plage horaire)"); }
+    else { BLEDevice::startAdvertising(); Serial.println("Bluetooth de retour"); }
+  }
+}
+
 String statut() {
   long sieste = siesteFin ? (long)(siesteFin - time(nullptr)) : 0;
   char buf[240];
-  snprintf(buf, sizeof(buf), "%lu,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%ld,%d,%d,%d,%d,%u,%d,%s,%s",
+  snprintf(buf, sizeof(buf), "%lu,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%ld,%d,%d,%d,%d,%u,%d,%u,%u,%u,%u,%u,%u,%d,%s,%s",
            (unsigned long)time(nullptr), cfg.coucher, cfg.reveilSemaine,
            cfg.reveilWeekend, cfg.dureeOrange, cfg.dureeVert, cfg.lumRouge,
            cfg.lumOrange, cfg.lumVert, (int)etatCourant(), cfg.teinteOrange,
            sieste, VERSION, (int)batMv, batBasse ? 1 : 0, (int)majEtat, (unsigned)majRecu,
-           (int)lroundf(batEtalon * 1000), adresse, nomReveil);
+           (int)lroundf(batEtalon * 1000),
+           plages[0].actif, plages[0].debut, plages[0].fin, plages[1].actif, plages[1].debut, plages[1].fin,
+           btCoupe ? 1 : 0, adresse, nomReveil);
   return String(buf);
 }
 
 void appliquer(const String& cle, const String& val) {
+  derniereAction = millis();
   long n = val.toInt();
   if (cle == "t") {
     struct timeval tv = {(time_t)n, 0};
@@ -294,6 +335,17 @@ void appliquer(const String& cle, const String& val) {
     prefs.putString("nom", n);
     redemarrage = millis() + 1500;            // redémarre pour s'annoncer sous ce nom (l'heure est gardée)
     Serial.printf("Nouveau nom : %s\n", nomReveil);
+  }
+  else if (cle == "b1" || cle == "b2") {   // plage « Bluetooth coupé » : actif,début,fin (minutes)
+    Plage& p = plages[cle == "b1" ? 0 : 1];
+    int v1 = val.indexOf(','), v2 = val.indexOf(',', v1 + 1);
+    if (v1 > 0 && v2 > v1) {
+      p.actif = val.substring(0, v1).toInt() ? 1 : 0;
+      p.debut = mod1440(val.substring(v1 + 1, v2).toInt());
+      p.fin = mod1440(val.substring(v2 + 1).toInt());
+      if (mod1440(p.fin - p.debut) > 720 || p.fin == p.debut) p.actif = 0;   // 12 h au plus
+      prefs.putBytes("btc", plages, sizeof(plages));
+    }
   }
   else if (cle == "et") {                 // étalonnage : tension réelle mesurée au multimètre, en mV (0 = remise à zéro)
     float brut = batMv / batEtalon;
@@ -362,15 +414,21 @@ class MajCallbacks : public BLECharacteristicCallbacks {
       return;
     }
     majRecu += n;
+    derniereAction = millis();
   }
 };
 
 class ServeurCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* s) override { Serial.println("Téléphone connecté"); }
+  void onConnect(BLEServer* s) override {
+    connecte = true;
+    derniereAction = millis();
+    Serial.println("Téléphone connecté");
+  }
   void onDisconnect(BLEServer* s) override {
+    connecte = false;
     Serial.println("Téléphone déconnecté");
     if (majEtat == 1) { Update.abort(); majEtat = -1; }   // transfert interrompu : on garde l'ancien programme
-    BLEDevice::startAdvertising();
+    if (!btCoupe) BLEDevice::startAdvertising();
   }
 };
 
@@ -476,7 +534,7 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v11");
+  Serial.println("Réveil enfants v12");
 
   initLed();
   ecrireLed(0, 0, 0);
@@ -498,7 +556,7 @@ void setup() {
   a.toUpperCase();
   copier(adresse, sizeof(adresse), a.substring(a.length() >= 8 ? a.length() - 8 : 0));
   BLEDevice::setMTU(185);
-  BLEServer* serveur = BLEDevice::createServer();
+  serveur = BLEDevice::createServer();
   serveur->setCallbacks(new ServeurCallbacks());
   BLEService* service = serveur->createService(SERVICE_UUID);
   carac = service->createCharacteristic(
@@ -534,6 +592,7 @@ void loop() {
   for (int i = 0; i < 3; i++) actuel[i] += (c[i] - actuel[i]) * k;
   ecrireLed(actuel[0], actuel[1], actuel[2]);
   surveillerUsb();
+  gererBluetooth();
   // la boucle ne tourne vite que pendant un fondu ou un clignotement ; sinon une fois par demi-seconde
   bool change = eclair || e == MAJ || redemarrage;
   for (int i = 0; i < 3; i++) if (fabsf(c[i] - actuel[i]) > 0.002f) change = true;

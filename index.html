@@ -87,6 +87,7 @@
         <div class="row"><label for="coucher">Coucher (rouge)</label><input type="time" id="coucher"></div>
       </div>
       <button class="prim enreg">Enregistrer</button>
+      <p class="petit" id="btInfo" style="display:none; margin-top:10px"></p>
     </div>
 
     <div id="ongletReglages" style="display:none">
@@ -95,6 +96,16 @@
         <div class="row"><input type="text" id="nom" maxlength="20" placeholder="ex. Reveil 2">
           <button class="mini" id="btnNom">Renommer</button></div>
         <p class="petit" id="nomInfo">Sans accents, 20 caractères au plus. Le réveil redémarre pour prendre son nouveau nom.</p>
+      </div>
+
+      <div class="card" id="carteBt" style="display:none">
+        <h2>Bluetooth coupé</h2>
+        <p class="petit">Pendant ces plages, le réveil n'est plus joignable depuis le téléphone (il économise la batterie) ;
+          la lumière fonctionne normalement. 12 h au plus par plage.</p>
+        <div class="row"><label><input type="checkbox" id="b1a"> Nuit</label>
+          <span><input type="time" id="b1d" style="width:100px; font-size:16px"> – <input type="time" id="b1f" style="width:100px; font-size:16px"></span></div>
+        <div class="row"><label><input type="checkbox" id="b2a"> Journée</label>
+          <span><input type="time" id="b2d" style="width:100px; font-size:16px"> – <input type="time" id="b2f" style="width:100px; font-size:16px"></span></div>
       </div>
 
       <div class="card">
@@ -267,10 +278,24 @@ async function lire() {
   const champs = brut.slice(0, 18).map(Number);
   const [t, c, rs, rw, o, vd, lr, lo, lv, e, to, sieste, version, mv, bas] = champs;
   const v9 = brut.length >= 20;                     // nom et étalonnage : depuis la v9
+  const v12 = (+brut[12] || 0) >= 12;               // plages « Bluetooth coupé » : depuis la v12
   $("carteNom").style.display = v9 ? "" : "none";
   $("etalonnage").style.display = v9 ? "" : "none";
+  $("carteBt").style.display = v12 ? "" : "none";
+  if (v12) {
+    const b = brut.slice(18, 24).map(Number), txt = [];
+    for (const [i, k] of [[0, "b1"], [3, "b2"]]) {
+      if (document.activeElement?.closest?.("#carteBt")) break;
+      $(k + "a").checked = b[i] === 1; $(k + "d").value = minToTime(b[i + 1]); $(k + "f").value = minToTime(b[i + 2]);
+      if (b[i] === 1) txt.push("de " + minToTime(b[i + 1]) + " à " + minToTime(b[i + 2]));
+    }
+    $("btInfo").style.display = txt.length ? "" : "none";
+    $("btInfo").textContent = "Bluetooth coupé " + txt.join(" et ") + " : le réveil n'est pas joignable pendant ces heures.";
+  }
   if (v9) {
-    const nom = brut.slice(19).join(","), etal = champs[17] / 1000;
+    const ia = v12 ? 25 : 18;
+    brut[18] = brut[ia];
+    const nom = brut.slice(ia + 1).join(","), etal = champs[17] / 1000;
     $("titre").textContent = nom;
     if (document.activeElement !== $("nom")) $("nom").value = nom;
     $("etalInfo").textContent = "Correction actuelle : ×" + etal.toFixed(3).replace(".", ",") + " · carte …" + brut[18];
@@ -344,6 +369,13 @@ async function enregistrer() {
     await envoyer("lo", $("lo").value);
     await envoyer("lv", $("lv").value);
     await envoyer("to", $("to").value);
+    if ($("carteBt").style.display !== "none") {
+      for (const k of ["b1", "b2"]) {
+        const d = timeToMin($(k + "d").value), f = timeToMin($(k + "f").value), duree = ((f - d) % 1440 + 1440) % 1440;
+        if ($(k + "a").checked && (duree === 0 || duree > 720)) throw new Error("une plage « Bluetooth coupé » doit durer 12 h au plus");
+        await envoyer(k, ($(k + "a").checked ? 1 : 0) + "," + d + "," + f);
+      }
+    }
     await envoyer("s", 1);
     await lire();
     msg("Enregistré ✓");
@@ -452,6 +484,18 @@ if (!navigator.bluetooth) {
 }
 $("btnCo").onclick = connecter;
 document.querySelectorAll(".enreg").forEach(b => b.onclick = enregistrer);
+
+// déconnexion automatique après 2 minutes sans action : une connexion ouverte coûte +8 mA au réveil
+let derniereActionPage = Date.now();
+for (const ev of ["click", "input", "keydown", "touchstart"]) document.addEventListener(ev, () => derniereActionPage = Date.now(), true);
+setInterval(() => {
+  if (!appareil || !appareil.gatt.connected || majEnCours) return;
+  if (Date.now() - derniereActionPage > 120000) {
+    deconnexionVoulue = false;
+    appareil.gatt.disconnect();
+    msg("Déconnecté automatiquement après 2 minutes sans action, pour économiser la batterie du réveil.");
+  }
+}, 10000);
 
 // onglets
 function onglet(nom) {
