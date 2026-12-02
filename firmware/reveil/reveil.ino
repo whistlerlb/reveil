@@ -1,4 +1,8 @@
-// Réveil enfants — v10
+// Réveil enfants — v11
+// v11 : économie d'énergie. Compilé avec ESP-IDF (dossier firmware-idf) : veille légère automatique,
+//       radio Bluetooth en veille entre les annonces, LED pilotée pour rester allumée pendant la veille,
+//       annonces Bluetooth toutes les 1 à 1,25 s, boucle au repos quand la LED ne change pas.
+//       Compilé avec l'Arduino IDE (secours par USB), le programme marche comme avant, sans veille.
 // v10 : mode mesure de consommation (pm=e|r|o|v : état imposé 3 min, même après déconnexion ; pm=0 : arrêt).
 // v9 : nom propre à chaque réveil et étalonnage de la batterie propre à chaque carte, réglables depuis la page
 //      (gardés en mémoire : un seul programme pour tous les réveils).
@@ -54,6 +58,14 @@
 #include <BLEServer.h>
 #include <Preferences.h>
 #include <Update.h>
+#if CONFIG_PM_ENABLE
+#include "esp_pm.h"
+#include "driver/ledc.h"
+#include "driver/usb_serial_jtag.h"
+#define ECONOMIE 1          // compilation ESP-IDF avec gestion d'énergie
+#else
+#define ECONOMIE 0          // compilation Arduino standard : pas de veille
+#endif
 #include <sys/time.h>
 #include <time.h>
 
@@ -61,7 +73,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 10;
+const int VERSION = 11;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -364,15 +376,75 @@ class ServeurCallbacks : public BLEServerCallbacks {
 
 // ---------- LED ----------
 
+// LED : avec la gestion d'énergie, la PWM tourne sur l'horloge interne RC_FAST et reste active
+// pendant la veille légère (sinon la LED s'éteindrait à chaque sommeil de la puce).
+void initLed() {
+  int pins[3] = {PIN_R, PIN_G, PIN_B};
+#if ECONOMIE
+  ledc_timer_config_t t = {};
+  t.speed_mode = LEDC_LOW_SPEED_MODE;
+  t.duty_resolution = LEDC_TIMER_12_BIT;
+  t.timer_num = LEDC_TIMER_0;
+  t.freq_hz = 1000;
+  t.clk_cfg = LEDC_USE_RC_FAST_CLK;
+  ledc_timer_config(&t);
+  for (int i = 0; i < 3; i++) {
+    ledc_channel_config_t c = {};
+    c.gpio_num = pins[i];
+    c.speed_mode = LEDC_LOW_SPEED_MODE;
+    c.channel = (ledc_channel_t)i;
+    c.timer_sel = LEDC_TIMER_0;
+    c.duty = 0;
+    c.hpoint = 0;
+    c.sleep_mode = LEDC_SLEEP_MODE_KEEP_ALIVE;
+    ledc_channel_config(&c);
+  }
+#else
+  for (int i = 0; i < 3; i++) ledcAttach(pins[i], 5000, PWM_BITS);
+#endif
+}
+
+int dutyActuel[3] = {-1, -1, -1};
 void ecrireLed(float r, float g, float b) {
   float v[3] = {r, g, b};
   int pins[3] = {PIN_R, PIN_G, PIN_B};
   for (int i = 0; i < 3; i++) {
     int duty = (int)(v[i] * v[i] * PWM_MAX + 0.5f);  // courbe quadratique
     if (v[i] > 0.001f && duty < 1) duty = 1;
+    if (duty == dutyActuel[i]) continue;              // rien à changer : on laisse la puce dormir
+    dutyActuel[i] = duty;
+#if ECONOMIE
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)i, duty);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)i);
+#else
     ledcWrite(pins[i], duty);
+#endif
   }
 }
+
+// Gestion d'énergie : veille légère automatique, sauf quand l'USB est branché à un ordinateur
+// (pour garder le port série et le téléversement par câble).
+#if ECONOMIE
+esp_pm_lock_handle_t verrouUsb = nullptr;
+bool verrouPris = false;
+void initEnergie() {
+  esp_pm_config_t pm = {};
+  pm.max_freq_mhz = 80;
+  pm.min_freq_mhz = 40;
+  pm.light_sleep_enable = true;
+  esp_err_t err = esp_pm_configure(&pm);
+  Serial.printf("Gestion d'énergie : %s\n", esp_err_to_name(err));
+  esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb", &verrouUsb);
+}
+void surveillerUsb() {
+  bool usb = usb_serial_jtag_is_connected();
+  if (usb && !verrouPris) { esp_pm_lock_acquire(verrouUsb); verrouPris = true; }
+  if (!usb && verrouPris) { esp_pm_lock_release(verrouUsb); verrouPris = false; }
+}
+#else
+void initEnergie() {}
+void surveillerUsb() {}
+#endif
 
 void cible(Etat e, float out[3]) {
   out[0] = out[1] = out[2] = 0;
@@ -404,11 +476,9 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v10");
+  Serial.println("Réveil enfants v11");
 
-  ledcAttach(PIN_R, 5000, PWM_BITS);
-  ledcAttach(PIN_G, 5000, PWM_BITS);
-  ledcAttach(PIN_B, 5000, PWM_BITS);
+  initLed();
   ecrireLed(0, 0, 0);
 
   charger();
@@ -443,10 +513,11 @@ void setup() {
   BLEAdvertising* pub = BLEDevice::getAdvertising();
   pub->addServiceUUID(SERVICE_UUID);
   pub->setScanResponse(true);
-  pub->setMinInterval(400);   // publicité toutes les 250 à 500 ms (unités de 0,625 ms) : moins de courant
-  pub->setMaxInterval(800);
+  pub->setMinInterval(1600);  // une annonce toutes les 1 à 1,25 s (unités de 0,625 ms) : moins de courant
+  pub->setMaxInterval(2000);
   BLEDevice::startAdvertising();
   Serial.println("Bluetooth actif");
+  initEnergie();
 }
 
 void loop() {
@@ -462,5 +533,10 @@ void loop() {
   float k = eclair ? 1.0f : 0.03f;  // fondu doux (sauf clignotements)
   for (int i = 0; i < 3; i++) actuel[i] += (c[i] - actuel[i]) * k;
   ecrireLed(actuel[0], actuel[1], actuel[2]);
-  delay(20);
+  surveillerUsb();
+  // la boucle ne tourne vite que pendant un fondu ou un clignotement ; sinon une fois par demi-seconde
+  bool change = eclair || e == MAJ || redemarrage;
+  for (int i = 0; i < 3; i++) if (fabsf(c[i] - actuel[i]) > 0.002f) change = true;
+  if (!change) for (int i = 0; i < 3; i++) actuel[i] = c[i];
+  delay(change ? 20 : 500);
 }

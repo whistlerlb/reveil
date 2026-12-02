@@ -1,16 +1,18 @@
-# Compile le programme du réveil à chaque modification de firmware/reveil/
-# et publie le .bin + version.json à côté de la page (mise à jour sans fil).
+# Compile le programme du réveil à chaque modification et publie le .bin + version.json
+# à côté de la page (mise à jour sans fil).
+# - « arduino » : vérifie que le programme compile toujours avec l'Arduino standard (secours par USB).
+# - « idf »     : compile avec ESP-IDF + Arduino et la gestion d'énergie activée ; c'est ce .bin qui est publié.
 name: Compiler le programme du réveil
 on:
   push:
-    paths: ["firmware/reveil/**", ".github/workflows/firmware.yml"]
+    paths: ["firmware/reveil/**", "firmware-idf/**", ".github/workflows/firmware.yml"]
   workflow_dispatch:
 permissions:
   contents: write
   pages: write
 concurrency: firmware
 jobs:
-  compiler:
+  arduino:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,16 +23,45 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.12   # version figée : la 4.x change la bibliothèque Bluetooth
-      - name: Compiler
+      - name: Compiler (Arduino standard)
         run: |
           arduino-cli compile --fqbn "esp32:esp32:XIAO_ESP32C3:PartitionScheme=min_spiffs,CDCOnBoot=default" \
             --output-dir build firmware/reveil
-          ls -l build
+
+  idf:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler (ESP-IDF, économie d'énergie)
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          ( echo '#include "Arduino.h"'; echo '#line 1 "reveil.ino"'; cat firmware/reveil/reveil.ino ) > firmware-idf/main/main.cpp
+          cd firmware-idf
+          idf.py set-target esp32c3
+          idf.py build
+          ls -l build/*.bin
+          grep -E "CONFIG_PM_ENABLE|CONFIG_BT_CTRL_MODEM_SLEEP=|CONFIG_FREERTOS_USE_TICKLESS_IDLE" sdkconfig
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reveil-idf
+          path: firmware-idf/build/reveil.bin
+
+  publier:
+    needs: [arduino, idf]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reveil-idf
+          path: build
       - name: Publier le .bin
         run: |
           V=$(grep -oP 'const int VERSION = \K[0-9]+' firmware/reveil/reveil.ino)
           echo "Version $V"
-          cp build/reveil.ino.bin firmware/reveil_v$V.bin
+          cp build/reveil.bin firmware/reveil_v$V.bin
           echo "{\"version\": $V, \"fichier\": \"firmware/reveil_v$V.bin\"}" > firmware/version.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
