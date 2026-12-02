@@ -22,11 +22,14 @@ CONFIG_BT_CONTROLLER_ENABLED=y
 CONFIG_PM_ENABLE=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
 CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP=3
-# la radio Bluetooth dort entre deux annonces (horloge de veille : quartz principal, la XIAO n'a pas de 32 kHz)
+# la radio Bluetooth dort entre deux annonces
 CONFIG_BT_CTRL_MODEM_SLEEP=y
 CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
-CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
-CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
+# horloge de veille du Bluetooth : oscillateur interne de la puce (v13). Le quartz principal de 40 MHz
+# peut alors s'éteindre pendant la veille (il coûtait environ 3 mA). Précision moindre : connexion à surveiller.
+# Pour revenir en arrière : CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y et CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
+CONFIG_BT_CTRL_LPCLK_SEL_RTC_SLOW=y
+CONFIG_RTC_CLK_SRC_INT_RC=y
 # code de veille en RAM rapide
 CONFIG_PM_SLP_IRAM_OPT=y
 CONFIG_PM_RTOS_IDLE_OPT=y
