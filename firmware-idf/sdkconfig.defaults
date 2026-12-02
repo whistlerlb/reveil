@@ -30,3 +30,6 @@ CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
 # code de veille en RAM rapide
 CONFIG_PM_SLP_IRAM_OPT=y
 CONFIG_PM_RTOS_IDLE_OPT=y
+
+# Optimisation en taille, comme l'Arduino IDE (sinon -Og, réglage de débogage)
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
