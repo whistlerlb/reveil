@@ -1,4 +1,6 @@
-// Réveil enfants — v8
+// Réveil enfants — v9
+// v9 : nom propre à chaque réveil et étalonnage de la batterie propre à chaque carte, réglables depuis la page
+//      (gardés en mémoire : un seul programme pour tous les réveils).
 // v8 : test de la compilation automatique par GitHub (aucun changement de fonctionnement).
 // v7 : étalonnage de la batterie retiré (la mesure brute était juste : 3,745 V lus pour 3,73 V réels).
 // v6 : mesure de batterie étalonnée (3,91 V lus pour 3,79 V réels), un peu moins de vert dans le jaune.
@@ -58,8 +60,10 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 8;
-const float BAT_ETALON = 1.0f;   // facteur de correction (1 = mesure brute, vérifiée au multimètre)
+const int VERSION = 9;
+float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
+char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
+char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
 const float VERT_MAX_ORANGE = 0.4f;   // part de vert (en courant) quand le curseur de teinte est à 100
 const int BAT_BAS_MV = 3700, BAT_OK_MV = 3800, BAT_ABSENTE_MV = 3000;
 
@@ -109,6 +113,7 @@ volatile size_t majRecu = 0;
 size_t majTaille = 0;
 unsigned long redemarrage = 0;
 
+
 // ---------- Heure et fuseau ----------
 
 void appliquerFuseau() {
@@ -122,6 +127,16 @@ void appliquerFuseau() {
 }
 
 bool heureConnue() { return time(nullptr) > 1700000000; }
+
+// heure gardée pendant un redémarrage logiciel (mise à jour, changement de nom) : plus de clignotement bleu
+RTC_NOINIT_ATTR uint32_t rtcMagie;
+RTC_NOINIT_ATTR uint32_t rtcHeure;
+const uint32_t RTC_MAGIE = 0x52455639;
+void redemarrerEnGardantLHeure() {
+  rtcHeure = (uint32_t)time(nullptr);
+  rtcMagie = heureConnue() ? RTC_MAGIE : 0;
+  ESP.restart();
+}
 
 int mod1440(int x) { return ((x % 1440) + 1440) % 1440; }
 
@@ -173,7 +188,7 @@ Etat etatCourant() {
 void mesurerBatterie() {
   uint32_t somme = 0;
   for (int i = 0; i < 16; i++) somme += analogReadMilliVolts(PIN_BAT);
-  float mv = somme / 16.0f * 2.0f * BAT_ETALON;     // pont diviseur par 2, puis étalonnage
+  float mv = somme / 16.0f * 2.0f * batEtalon;      // pont diviseur par 2, puis étalonnage de la carte
   batMv = (batMv == 0) ? mv : batMv + (mv - batMv) * 0.2f;
   if (batMv < BAT_ABSENTE_MV) batBasse = false;     // pas de batterie (ou mesure impossible)
   else if (batMv < BAT_BAS_MV) batBasse = true;
@@ -182,11 +197,21 @@ void mesurerBatterie() {
 
 // ---------- Mémoire ----------
 
+void copier(char* dest, size_t taille, const String& val) {
+  strncpy(dest, val.c_str(), taille - 1);
+  dest[taille - 1] = 0;
+}
+
+
 void charger() {
   prefs.begin("reveil", false);
   if (prefs.getBytesLength("cfg3") == sizeof(cfg)) {
     prefs.getBytes("cfg3", &cfg, sizeof(cfg));
   }
+  batEtalon = prefs.getFloat("etal", 1.0f);
+  if (batEtalon < 0.8f || batEtalon > 1.2f) batEtalon = 1.0f;
+  String n = prefs.getString("nom", "");
+  if (n.length()) copier(nomReveil, sizeof(nomReveil), n);
 }
 
 void enregistrer() {
@@ -198,18 +223,14 @@ void enregistrer() {
 
 String statut() {
   long sieste = siesteFin ? (long)(siesteFin - time(nullptr)) : 0;
-  char buf[160];
-  snprintf(buf, sizeof(buf), "%lu,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%ld,%d,%d,%d,%d,%u",
+  char buf[240];
+  snprintf(buf, sizeof(buf), "%lu,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%ld,%d,%d,%d,%d,%u,%d,%s,%s",
            (unsigned long)time(nullptr), cfg.coucher, cfg.reveilSemaine,
            cfg.reveilWeekend, cfg.dureeOrange, cfg.dureeVert, cfg.lumRouge,
            cfg.lumOrange, cfg.lumVert, (int)etatCourant(), cfg.teinteOrange,
-           sieste, VERSION, (int)batMv, batBasse ? 1 : 0, (int)majEtat, (unsigned)majRecu);
+           sieste, VERSION, (int)batMv, batBasse ? 1 : 0, (int)majEtat, (unsigned)majRecu,
+           (int)lroundf(batEtalon * 1000), adresse, nomReveil);
   return String(buf);
-}
-
-void copier(char* dest, size_t taille, const String& val) {
-  strncpy(dest, val.c_str(), taille - 1);
-  dest[taille - 1] = 0;
 }
 
 void appliquer(const String& cle, const String& val) {
@@ -248,6 +269,27 @@ void appliquer(const String& cle, const String& val) {
     }
   }
   else if (cle == "s") enregistrer();
+  else if (cle == "nm") {                 // nouveau nom : lettres, chiffres, espaces et - _ . ' seulement
+    String n;
+    for (size_t i = 0; i < val.length() && n.length() < 20; i++) {
+      char ch = val[i];
+      if (isalnum((unsigned char)ch) || ch == ' ' || ch == '-' || ch == '_' || ch == '.' || ch == '\'') n += ch;
+    }
+    n.trim();
+    if (n.length() == 0) n = "Reveil enfants";
+    copier(nomReveil, sizeof(nomReveil), n);
+    prefs.putString("nom", n);
+    redemarrage = millis() + 1500;            // redémarre pour s'annoncer sous ce nom (l'heure est gardée)
+    Serial.printf("Nouveau nom : %s\n", nomReveil);
+  }
+  else if (cle == "et") {                 // étalonnage : tension réelle mesurée au multimètre, en mV (0 = remise à zéro)
+    float brut = batMv / batEtalon;
+    if (n <= 0 || brut < BAT_ABSENTE_MV) batEtalon = 1.0f;
+    else batEtalon = constrain(n / brut, 0.8f, 1.2f);
+    batMv = brut * batEtalon;
+    prefs.putFloat("etal", batEtalon);
+    Serial.printf("Étalonnage batterie : x%.4f\n", batEtalon);
+  }
   else if (cle == "u") {
     if (val == "fin") {
       if (majEtat == 1 && majRecu == majTaille && Update.end(true)) {
@@ -357,20 +399,29 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v8");
+  Serial.println("Réveil enfants v9");
 
   ledcAttach(PIN_R, 5000, PWM_BITS);
   ledcAttach(PIN_G, 5000, PWM_BITS);
   ledcAttach(PIN_B, 5000, PWM_BITS);
   ecrireLed(0, 0, 0);
 
+  charger();
+  appliquerFuseau();
+  if (rtcMagie == RTC_MAGIE) {                  // redémarrage logiciel : on reprend l'heure d'avant
+    struct timeval tv = {(time_t)rtcHeure + 1, 0};
+    settimeofday(&tv, nullptr);
+    Serial.println("Heure reprise après redémarrage");
+  }
+  rtcMagie = 0;
+
   analogSetPinAttenuation(PIN_BAT, ADC_11db);
   mesurerBatterie();
 
-  charger();
-  appliquerFuseau();
-
-  BLEDevice::init("Reveil enfants");
+  BLEDevice::init(nomReveil);
+  String a = BLEDevice::getAddress().toString().c_str();
+  a.toUpperCase();
+  copier(adresse, sizeof(adresse), a.substring(a.length() >= 8 ? a.length() - 8 : 0));
   BLEDevice::setMTU(185);
   BLEServer* serveur = BLEDevice::createServer();
   serveur->setCallbacks(new ServeurCallbacks());
@@ -394,7 +445,7 @@ void setup() {
 }
 
 void loop() {
-  if (redemarrage && millis() > redemarrage) ESP.restart();
+  if (redemarrage && millis() > redemarrage) redemarrerEnGardantLHeure();
   if (millis() > prochaineMesure) {
     mesurerBatterie();
     prochaineMesure = millis() + 10000;

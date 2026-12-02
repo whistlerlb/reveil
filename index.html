@@ -37,70 +37,107 @@
   #batterie.basse { color:#d0502c; font-weight:600; }
   progress { width:100%; height:14px; margin:10px 0 4px; }
   .petit { font-size:13px; color:var(--mut); margin:6px 0; }
+  .onglets { display:flex; gap:6px; margin:14px 0; background:var(--card); border:1px solid var(--bord); border-radius:12px; padding:4px; }
+  .onglets button { flex:1; border:none; background:none; padding:10px; font-size:16px; color:var(--mut); }
+  .onglets button.actif { background:var(--acc); color:#fff; }
+  input[type=text] { font-size:17px; padding:6px 8px; border-radius:8px; border:1px solid var(--bord);
+    background:var(--bg); color:var(--txt); flex:1; min-width:0; }
   #msg { text-align:center; color:var(--mut); min-height:22px; margin-top:12px; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Réveil enfants</h1>
+  <h1 id="titre">Réveil enfants</h1>
   <p id="etat">Non connecté</p>
   <p id="batterie" style="display:none"></p>
   <button class="prim" id="btnCo">Connecter</button>
 
-  <div id="reglages" style="margin-top:14px; display:none">
-    <div class="card">
-      <h2>Sieste</h2>
-      <div class="row"><label for="dureeSieste">Durée</label>
-        <select id="dureeSieste">
-          <option value="20">20 min</option><option value="30">30 min</option>
-          <option value="45">45 min</option><option value="60">1 h</option>
-          <option value="75">1 h 15</option><option value="90" selected>1 h 30</option>
-          <option value="105">1 h 45</option><option value="120">2 h</option>
-          <option value="150">2 h 30</option><option value="180">3 h</option>
-        </select></div>
-      <p id="siesteInfo" style="display:none"></p>
-      <button class="sieste" id="btnSieste">Démarrer la sieste</button>
+  <div id="reglages" style="display:none">
+    <div class="onglets">
+      <button id="tabReveil" class="actif">Réveil</button>
+      <button id="tabReglages">Réglages</button>
     </div>
 
-    <div class="card">
-      <h2>Nuit</h2>
-      <div class="row"><label for="rs">Réveil lun – ven</label><input type="time" id="rs"></div>
-      <div class="row"><label for="rw">Réveil sam – dim</label><input type="time" id="rw"></div>
-      <div class="row"><label for="coucher">Coucher (rouge)</label><input type="time" id="coucher"></div>
-      <div class="row"><label for="orange">Orange avant (min)</label><input type="number" id="orange" min="0" max="180"></div>
-      <div class="row"><label for="vert">Vert pendant (min)</label><input type="number" id="vert" min="0" max="600"></div>
+    <div id="ongletReveil">
+      <div class="card">
+        <h2>Sieste</h2>
+        <div class="row"><label for="dureeSieste">Durée</label>
+          <select id="dureeSieste">
+            <option value="20">20 min</option><option value="30">30 min</option>
+            <option value="45">45 min</option><option value="60">1 h</option>
+            <option value="75">1 h 15</option><option value="90" selected>1 h 30</option>
+            <option value="105">1 h 45</option><option value="120">2 h</option>
+            <option value="150">2 h 30</option><option value="180">3 h</option>
+          </select></div>
+        <p id="siesteInfo" style="display:none"></p>
+        <button class="sieste" id="btnSieste">Démarrer la sieste</button>
+      </div>
+
+      <div class="card">
+        <h2>Horaires</h2>
+        <div class="row"><label for="rs">Réveil lun – ven</label><input type="time" id="rs"></div>
+        <div class="row"><label for="rw">Réveil sam – dim</label><input type="time" id="rw"></div>
+        <div class="row"><label for="coucher">Coucher (rouge)</label><input type="time" id="coucher"></div>
+      </div>
+      <button class="prim enreg">Enregistrer</button>
     </div>
 
-    <div class="card">
-      <h2>Luminosité</h2>
-      <div class="lum"><span class="dot" style="background:#e0443e"></span>
-        <input type="range" id="lr" min="1" max="100"><span class="val" id="lrV"></span>
-        <button class="mini" data-p="r" data-k="lr">Tester</button></div>
-      <div class="lum"><span class="dot" style="background:#f0952a"></span>
-        <input type="range" id="lo" min="1" max="100"><span class="val" id="loV"></span>
-        <button class="mini" data-p="o" data-k="lo">Tester</button></div>
-      <div class="lum"><span class="dot" style="background:#4fa83a"></span>
-        <input type="range" id="lv" min="1" max="100"><span class="val" id="lvV"></span>
-        <button class="mini" data-p="v" data-k="lv">Tester</button></div>
-    </div>
+    <div id="ongletReglages" style="display:none">
+      <div class="card" id="carteNom">
+        <h2>Nom du réveil</h2>
+        <div class="row"><input type="text" id="nom" maxlength="20" placeholder="ex. Reveil 2">
+          <button class="mini" id="btnNom">Renommer</button></div>
+        <p class="petit" id="nomInfo">Sans accents, 20 caractères au plus. Le réveil redémarre pour prendre son nouveau nom.</p>
+      </div>
 
-    <div class="card">
-      <h2>Teinte de l'orange</h2>
-      <div class="lum"><span class="ts">rouge</span>
-        <input type="range" id="to" min="0" max="100"><span class="ts">jaune</span>
-        <span class="val" id="toV"></span></div>
-    </div>
+      <div class="card">
+        <h2>Durées</h2>
+        <div class="row"><label for="orange">Orange avant le réveil (min)</label><input type="number" id="orange" min="0" max="180"></div>
+        <div class="row"><label for="vert">Vert pendant (min)</label><input type="number" id="vert" min="0" max="600"></div>
+      </div>
 
-    <button class="prim" id="btnSave">Enregistrer</button>
+      <div class="card">
+        <h2>Luminosité</h2>
+        <div class="lum"><span class="dot" style="background:#e0443e"></span>
+          <input type="range" id="lr" min="1" max="100"><span class="val" id="lrV"></span>
+          <button class="mini" data-p="r" data-k="lr">Tester</button></div>
+        <div class="lum"><span class="dot" style="background:#f0952a"></span>
+          <input type="range" id="lo" min="1" max="100"><span class="val" id="loV"></span>
+          <button class="mini" data-p="o" data-k="lo">Tester</button></div>
+        <div class="lum"><span class="dot" style="background:#4fa83a"></span>
+          <input type="range" id="lv" min="1" max="100"><span class="val" id="lvV"></span>
+          <button class="mini" data-p="v" data-k="lv">Tester</button></div>
+      </div>
 
-    <div class="card" id="carteMaj" style="display:none; margin-top:14px">
-      <h2>Mise à jour du réveil</h2>
-      <p class="petit" id="versionInfo"></p>
-      <button id="btnMajLigne" style="width:100%; display:none"></button>
-      <div class="row"><label for="fichierMaj">Ou un fichier .bin</label>
-        <input type="file" id="fichierMaj" accept=".bin" style="width:180px"></div>
-      <progress id="progMaj" max="1" value="0" style="display:none"></progress>
-      <p class="petit" id="majInfo"></p>
+      <div class="card">
+        <h2>Teinte de l'orange</h2>
+        <div class="lum"><span class="ts">rouge</span>
+          <input type="range" id="to" min="0" max="100"><span class="ts">jaune</span>
+          <span class="val" id="toV"></span></div>
+      </div>
+      <button class="prim enreg">Enregistrer</button>
+
+      <div class="card" style="margin-top:14px">
+        <h2>Batterie</h2>
+        <p id="batDetail" class="petit"></p>
+        <div id="etalonnage">
+          <div class="row"><label for="mesure">Tension mesurée au multimètre (V)</label>
+            <input type="number" id="mesure" step="0.01" min="3" max="4.3" placeholder="3,80"></div>
+          <div class="row"><button class="mini" id="btnEtal">Étalonner</button>
+            <button class="mini" id="btnEtal0">Annuler l'étalonnage</button></div>
+          <p class="petit" id="etalInfo"></p>
+        </div>
+      </div>
+
+      <div class="card" id="carteMaj" style="display:none">
+        <h2>Mise à jour du réveil</h2>
+        <p class="petit" id="versionInfo"></p>
+        <button id="btnMajLigne" style="width:100%; display:none"></button>
+        <div class="row"><label for="fichierMaj">Ou un fichier .bin</label>
+          <input type="file" id="fichierMaj" accept=".bin" style="width:180px"></div>
+        <progress id="progMaj" max="1" value="0" style="display:none"></progress>
+        <p class="petit" id="majInfo"></p>
+      </div>
     </div>
   </div>
   <p id="msg"></p>
@@ -196,19 +233,29 @@ function pourcent(mv) {
 }
 
 function afficherBatterie(mv, bas) {
-  const b = $("batterie");
+  const b = $("batterie"), d = $("batDetail");
   b.style.display = "";
   b.className = bas ? "basse" : "";
-  if (mv < 3000) { b.textContent = "Batterie : non détectée (sur USB)"; return; }
+  if (mv < 3000) { b.textContent = "Batterie : non détectée (sur USB)"; d.textContent = b.textContent; return; }
   const v = (mv / 1000).toFixed(2).replace(".", ",");
-  b.textContent = mv > 4250 ? "Batterie : en charge (" + v + " V)"
-    : "Batterie : " + pourcent(mv) + " % (" + v + " V)" + (bas ? " · faible, à recharger" : "");
+  b.textContent = mv > 4250 ? "Batterie : en charge" : "Batterie : " + pourcent(mv) + " %" + (bas ? " · faible, à recharger" : "");
+  d.textContent = (mv > 4250 ? "En charge" : pourcent(mv) + " %") + " · " + v + " V";
 }
 
 async function lire() {
   if (majEnCours) return;
-  const champs = dec.decode(await carac.readValue()).split(",").map(Number);
+  const brut = dec.decode(await carac.readValue()).split(",");
+  const champs = brut.slice(0, 18).map(Number);
   const [t, c, rs, rw, o, vd, lr, lo, lv, e, to, sieste, version, mv, bas] = champs;
+  const v9 = brut.length >= 20;                     // nom et étalonnage : depuis la v9
+  $("carteNom").style.display = v9 ? "" : "none";
+  $("etalonnage").style.display = v9 ? "" : "none";
+  if (v9) {
+    const nom = brut.slice(19).join(","), etal = champs[17] / 1000;
+    $("titre").textContent = nom;
+    if (document.activeElement !== $("nom")) $("nom").value = nom;
+    $("etalInfo").textContent = "Correction actuelle : ×" + etal.toFixed(3).replace(".", ",") + " · carte …" + brut[18];
+  }
   versionReveil = version || 3;
   if (champs.length > 13) afficherBatterie(mv, bas === 1);
   afficherVersion();
@@ -228,13 +275,14 @@ async function connecter() {
   try {
     msg("Recherche…");
     const device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: "Reveil" }], optionalServices: [SERVICE] });
+      filters: [{ services: [SERVICE] }, { namePrefix: "Reveil" }], optionalServices: [SERVICE] });
     device.addEventListener("gattserverdisconnected", () => {
       clearInterval(minuteur);
       $("etat").textContent = "Déconnecté";
       $("reglages").style.display = "none";
       $("btnCo").style.display = "";
       $("batterie").style.display = "none";
+      $("titre").textContent = "Réveil enfants";
       if (majEnCours) $("majInfo").textContent = "Connexion perdue pendant la mise à jour : le réveil garde l'ancienne version.";
       majEnCours = false;
     });
@@ -256,7 +304,7 @@ async function connecter() {
 
 async function enregistrer() {
   try {
-    $("btnSave").disabled = true;
+    document.querySelectorAll(".enreg").forEach(b => b.disabled = true);
     msg("Envoi…");
     await synchroHeure();
     await envoyer("rs", timeToMin($("rs").value));
@@ -274,7 +322,7 @@ async function enregistrer() {
   } catch (e) {
     msg("Erreur : " + e.message);
   } finally {
-    $("btnSave").disabled = false;
+    document.querySelectorAll(".enreg").forEach(b => b.disabled = false);
   }
 }
 
@@ -375,7 +423,42 @@ if (!navigator.bluetooth) {
   $("btnCo").disabled = true;
 }
 $("btnCo").onclick = connecter;
-$("btnSave").onclick = enregistrer;
+document.querySelectorAll(".enreg").forEach(b => b.onclick = enregistrer);
+
+// onglets
+function onglet(nom) {
+  const r = nom === "reglages";
+  $("ongletReveil").style.display = r ? "none" : "";
+  $("ongletReglages").style.display = r ? "" : "none";
+  $("tabReveil").classList.toggle("actif", !r);
+  $("tabReglages").classList.toggle("actif", r);
+}
+$("tabReveil").onclick = () => onglet("reveil");
+$("tabReglages").onclick = () => onglet("reglages");
+
+// nom du réveil (sans accents : nom Bluetooth)
+const nettoyerNom = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9 \-_.']/g, "").trim().slice(0, 20);
+$("btnNom").onclick = async () => {
+  const nom = nettoyerNom($("nom").value);
+  if (!nom) { msg("Choisissez un nom"); return; }
+  $("nom").value = nom;
+  try {
+    await envoyer("nm", nom);
+    msg("Nom enregistré : « " + nom + " ». Le réveil redémarre, reconnectez-vous dans quelques secondes.");
+  } catch (e) { msg("Erreur : " + e.message); }
+};
+
+// étalonnage de la batterie
+$("btnEtal").onclick = async () => {
+  const v = parseFloat(String($("mesure").value).replace(",", "."));
+  if (!(v >= 3 && v <= 4.3)) { msg("Entrez la tension du multimètre, par exemple 3,80"); return; }
+  try { await envoyer("et", Math.round(v * 1000)); await lire(); $("mesure").value = ""; msg("Batterie étalonnée ✓"); }
+  catch (e) { msg("Erreur : " + e.message); }
+};
+$("btnEtal0").onclick = async () => {
+  try { await envoyer("et", 0); await lire(); msg("Étalonnage annulé"); }
+  catch (e) { msg("Erreur : " + e.message); }
+};
 $("btnSieste").onclick = sieste;
 for (const k of ["lr", "lo", "lv"]) $(k).oninput = () => $(k + "V").textContent = $(k).value + " %";
 $("to").oninput = () => $("toV").textContent = $("to").value;
