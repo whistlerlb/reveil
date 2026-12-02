@@ -1,4 +1,6 @@
-// Réveil enfants — v13
+// Réveil enfants — v14
+// v14 : pendant une connexion, la radio ne dort plus (connexion stable malgré l'horloge interne moins précise) ;
+//       la veille reprend dès la déconnexion. Étalonnage plus long de l'horloge interne.
 // v13 : horloge de veille du Bluetooth = oscillateur interne (le quartz principal s'éteint en veille).
 // v12 : deux plages horaires « Bluetooth coupé » réglables (b1 / b2 = actif,début,fin en minutes, 12 h au plus),
 //       déconnexion automatique d'un téléphone inactif depuis 3 minutes.
@@ -65,6 +67,7 @@
 #include "esp_pm.h"
 #include "driver/ledc.h"
 #include "driver/usb_serial_jtag.h"
+#include "esp_bt.h"
 #define ECONOMIE 1          // compilation ESP-IDF avec gestion d'énergie
 #else
 #define ECONOMIE 0          // compilation Arduino standard : pas de veille
@@ -76,7 +79,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 13;
+const int VERSION = 14;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -423,10 +426,16 @@ class ServeurCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* s) override {
     connecte = true;
     derniereAction = millis();
+#if ECONOMIE
+    esp_bt_sleep_disable();             // connexion : radio éveillée, rythme tenu par le quartz
+#endif
     Serial.println("Téléphone connecté");
   }
   void onDisconnect(BLEServer* s) override {
     connecte = false;
+#if ECONOMIE
+    esp_bt_sleep_enable();              // retour à la veille entre les annonces
+#endif
     Serial.println("Téléphone déconnecté");
     if (majEtat == 1) { Update.abort(); majEtat = -1; }   // transfert interrompu : on garde l'ancien programme
     if (!btCoupe) BLEDevice::startAdvertising();
@@ -535,7 +544,7 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v13");
+  Serial.println("Réveil enfants v14");
 
   initLed();
   ecrireLed(0, 0, 0);

@@ -349,11 +349,24 @@ async function connecter() {
 }
 
 async function ouvrirGatt() {
-  const server = await appareil.gatt.connect();
-  const service = await server.getPrimaryService(SERVICE);
-  carac = await service.getCharacteristic(CHAR);
-  caracMaj = await service.getCharacteristic(OTA).catch(() => null);   // absente avant la v4
+  // jusqu'à 3 essais : le réveil en veille rate parfois la toute première connexion
+  let server, erreur;
+  for (let essai = 1; essai <= 3; essai++) {
+    try {
+      server = await appareil.gatt.connect();
+      if (!server.connected) throw new Error("connexion perdue");
+      const service = await server.getPrimaryService(SERVICE);
+      carac = await service.getCharacteristic(CHAR);
+      caracMaj = await service.getCharacteristic(OTA).catch(() => null);
+      return;
+    } catch (e) {
+      erreur = e;
+      if (essai < 3) { msg("Connexion… (essai " + (essai + 1) + ")"); await new Promise(r => setTimeout(r, 800)); }
+    }
+  }
+  throw erreur;
 }
+
 
 async function enregistrer() {
   try {

@@ -30,6 +30,8 @@ CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
 # Pour revenir en arrière : CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y et CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
 CONFIG_BT_CTRL_LPCLK_SEL_RTC_SLOW=y
 CONFIG_RTC_CLK_SRC_INT_RC=y
+# étalonnage plus long de l'oscillateur interne : meilleure précision
+CONFIG_RTC_CLK_CAL_CYCLES=3000
 # code de veille en RAM rapide
 CONFIG_PM_SLP_IRAM_OPT=y
 CONFIG_PM_RTOS_IDLE_OPT=y
