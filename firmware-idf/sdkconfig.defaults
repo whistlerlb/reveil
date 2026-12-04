@@ -38,3 +38,6 @@ CONFIG_PM_RTOS_IDLE_OPT=y
 
 # Optimisation en taille, comme l'Arduino IDE (sinon -Og, réglage de débogage)
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# Même chargeur que l'Arduino : protection anti-retour activée (l'app se confirme au démarrage)
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

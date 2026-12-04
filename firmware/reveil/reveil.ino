@@ -1,4 +1,6 @@
-// Réveil enfants — v15
+// Réveil enfants — v16
+// v16 : le programme se déclare « valide » au démarrage. Sans cela, le chargeur de démarrage (qui a la
+//       protection anti-retour activée) revenait à l'ancienne version au redémarrage suivant.
 // v15 : identique à la v14 (numéro avancé pour pouvoir l'installer sans fil après un retour par câble).
 // v14 : pendant une connexion, la radio ne dort plus (connexion stable malgré l'horloge interne moins précise) ;
 //       la veille reprend dès la déconnexion. Étalonnage plus long de l'horloge interne.
@@ -64,6 +66,7 @@
 #include <BLEServer.h>
 #include <Preferences.h>
 #include <Update.h>
+#include "esp_ota_ops.h"
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
 #include "driver/ledc.h"
@@ -80,7 +83,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 15;
+const int VERSION = 16;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -542,10 +545,12 @@ void cible(Etat e, float out[3]) {
 // ---------- Programme ----------
 
 void setup() {
+  // nouvelle version installée sans fil : on la confirme, sinon le chargeur reviendrait à l'ancienne
+  esp_ota_mark_app_valid_cancel_rollback();
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v15");
+  Serial.println("Réveil enfants v16");
 
   initLed();
   ecrireLed(0, 0, 0);
