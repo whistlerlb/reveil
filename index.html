@@ -159,6 +159,15 @@
           <button class="mini" id="btnEffacer">Tout effacer</button></div>
       </div>
 
+      <div class="card" id="carteJournal" style="display:none">
+        <h2>Journal de diagnostic</h2>
+        <p class="petit">Le réveil note sa tension toutes les 6 h, ses redémarrages et ses passages en mode « USB, sans veille ».</p>
+        <p class="petit" id="journalDiag"></p>
+        <table class="mes" id="journalTable"></table>
+        <div class="row"><button class="mini" id="btnJournal">Lire le journal</button>
+          <button class="mini" id="btnCopierJournal">Copier</button></div>
+      </div>
+
       <div class="card" id="carteMaj" style="display:none">
         <h2>Mise à jour du réveil</h2>
         <p class="petit" id="versionInfo"></p>
@@ -177,9 +186,10 @@
 const SERVICE = "6f1c0001-3b7a-4c55-9a2e-7d1e5a0c0001";
 const CHAR    = "6f1c0002-3b7a-4c55-9a2e-7d1e5a0c0001";
 const OTA     = "6f1c0003-3b7a-4c55-9a2e-7d1e5a0c0001";
+const JOURNAL = "6f1c0004-3b7a-4c55-9a2e-7d1e5a0c0001";
 const ETATS = ["éteint", "rouge", "orange", "vert", "heure inconnue"];
 const $ = id => document.getElementById(id);
-let appareil = null, deconnexionVoulue = false, carac = null, caracMaj = null, versionReveil = 0, majEnCours = false, enLigne = null, siesteActive = false, siesteReste = 0, minuteur = null;
+let caracJournal = null, appareil = null, deconnexionVoulue = false, carac = null, caracMaj = null, versionReveil = 0, majEnCours = false, enLigne = null, siesteActive = false, siesteReste = 0, minuteur = null;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const pad = n => String(n).padStart(2, "0");
 const minToTime = m => pad(Math.floor(m / 60)) + ":" + pad(m % 60);
@@ -304,6 +314,7 @@ async function lire() {
   if (champs.length > 13) afficherBatterie(mv, bas === 1);
   afficherVersion();
   $("carteMesure").style.display = versionReveil >= 10 ? "" : "none";
+  $("carteJournal").style.display = caracJournal ? "" : "none";
   horaires = { c, rs, rw, o, vd };
   calculer();
   $("coucher").value = minToTime(c);
@@ -358,6 +369,7 @@ async function ouvrirGatt() {
       const service = await server.getPrimaryService(SERVICE);
       carac = await service.getCharacteristic(CHAR);
       caracMaj = await service.getCharacteristic(OTA).catch(() => null);
+      caracJournal = await service.getCharacteristic(JOURNAL).catch(() => null);   // depuis la v17
       return;
     } catch (e) {
       erreur = e;
@@ -599,6 +611,54 @@ $("btnCopier").onclick = async () => {
 };
 $("btnEffacer").onclick = () => { mesures = {}; ecrireMesures(mesures); etapeActive = -1; dessinerEtapes(); };
 dessinerEtapes();
+
+// ---------- Journal de diagnostic ----------
+const CAUSES = { 0: "inconnue", 1: "mise sous tension", 2: "bouton reset", 3: "redémarrage logiciel", 4: "plantage",
+  5: "chien de garde (interruption)", 6: "chien de garde (tâche)", 7: "chien de garde", 8: "réveil de veille profonde",
+  9: "tension trop basse", 11: "USB", 12: "JTAG" };
+const EVENEMENTS = { R: "Démarrage", P: "Relevé 6 h", U: "USB détecté : veille coupée", u: "USB retiré : veille rétablie", L: "Connexion longue" };
+let journalTexte = "";
+function fmtDate(t) {
+  if (!t) return "heure inconnue";
+  const d = new Date(t * 1000);
+  return d.toLocaleDateString("fr-CH", { weekday: "short", day: "2-digit", month: "2-digit" }) + " " +
+         d.toLocaleTimeString("fr-CH", { hour: "2-digit", minute: "2-digit" });
+}
+$("btnJournal").onclick = async () => {
+  try {
+    msg("Lecture du journal…");
+    let diag = null, lignes = [];
+    for (let page = 0; page < 3; page++) {
+      await envoyer("jp", page);
+      const txt = dec.decode(await caracJournal.readValue());
+      const [tete, corps] = txt.split("|");
+      if (!diag) diag = tete.split(",");
+      const entrees = (corps || "").split(";").filter(Boolean);
+      lignes.push(...entrees.map(e => e.split(",")));
+      if (entrees.length < 20) break;
+    }
+    const h = Math.round(+diag[1] / 360) / 10;
+    $("journalDiag").textContent = "En marche depuis " + String(h).replace(".", ",") + " h · dernier démarrage : " +
+      (CAUSES[+diag[2]] || "cause " + diag[2]) + " · mode USB sans veille : " + (diag[3] === "1" ? "OUI" : "non") +
+      " · " + diag[4] + " lignes";
+    const rows = lignes.map(([t, mv, ev, info]) => {
+      let quoi = EVENEMENTS[ev] || ev;
+      if (ev === "R") quoi += " (" + (CAUSES[+info] || "cause " + info) + ")";
+      if (ev === "P" && +info > 0) quoi += " · " + info + " passage(s) USB";
+      if (ev === "L") quoi += " (" + info + " min)";
+      const v = (+mv / 1000).toFixed(2).replace(".", ",");
+      return [fmtDate(+t), v + " V", +mv >= 3000 ? pourcent(+mv) + " %" : "—", quoi];
+    });
+    $("journalTable").innerHTML = rows.map(r => "<tr>" + r.map((c, i) => `<td${i === 1 || i === 2 ? ' class="n"' : ""}>${c}</td>`).join("") + "</tr>").join("");
+    journalTexte = "Journal " + $("titre").textContent + "\n" + $("journalDiag").textContent + "\n" + rows.map(r => r.join(" | ")).join("\n");
+    msg("Journal lu ✓");
+  } catch (e) { msg("Erreur : " + e.message); }
+};
+$("btnCopierJournal").onclick = async () => {
+  if (!journalTexte) { msg("Lisez d'abord le journal"); return; }
+  try { await navigator.clipboard.writeText(journalTexte); msg("Journal copié : collez-le dans la conversation avec Claude."); }
+  catch (e) { msg(journalTexte); }
+};
 
 $("tabReveil").onclick = () => onglet("reveil");
 $("tabReglages").onclick = () => onglet("reglages");

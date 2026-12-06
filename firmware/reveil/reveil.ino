@@ -1,4 +1,7 @@
-// Réveil enfants — v16
+// Réveil enfants — v17
+// v17 : journal de diagnostic gardé en mémoire (survit aux coupures) : tension toutes les 6 h,
+//       redémarrages (avec leur cause), passages en mode « USB branché, sans veille », connexions longues.
+//       Lecture par la 4e caractéristique (JOURNAL_UUID), page choisie par jp=0..2.
 // v16 : le programme se déclare « valide » au démarrage. Sans cela, le chargeur de démarrage (qui a la
 //       protection anti-retour activée) revenait à l'ancienne version au redémarrage suivant.
 // v15 : identique à la v14 (numéro avancé pour pouvoir l'installer sans fil après un retour par câble).
@@ -83,7 +86,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 16;
+const int VERSION = 17;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -100,6 +103,7 @@ const int SIESTE_ARRET_ORANGE_MIN = 5;  // orange après un arrêt pendant le ro
 #define SERVICE_UUID "6f1c0001-3b7a-4c55-9a2e-7d1e5a0c0001"
 #define CHAR_UUID    "6f1c0002-3b7a-4c55-9a2e-7d1e5a0c0001"
 #define OTA_UUID     "6f1c0003-3b7a-4c55-9a2e-7d1e5a0c0001"
+#define JOURNAL_UUID "6f1c0004-3b7a-4c55-9a2e-7d1e5a0c0001"
 
 struct Config {
   uint16_t coucher = 19 * 60 + 30;
@@ -119,6 +123,17 @@ struct Config {
 enum Etat { ETEINT, ROUGE, ORANGE, VERT, INCONNU, MAJ };
 
 Preferences prefs;
+
+// ---------- Journal de diagnostic ----------
+struct Entree { uint32_t t; uint16_t mv; char ev; uint8_t info; };   // ev : R redémarrage, P relevé 6 h, U/u USB, L connexion longue
+const int NB_JOURNAL = 60, PAR_PAGE = 20;
+const unsigned long JOURNAL_MS = 6UL * 3600UL * 1000UL;
+Entree journal[NB_JOURNAL];
+uint16_t journalPos = 0, journalNb = 0;
+int pageJournal = 0;
+unsigned long prochainJournal = 0;
+uint16_t changementsUsb = 0;          // passages USB depuis le dernier relevé
+unsigned long debutConnexion = 0;
 BLECharacteristic* carac = nullptr;
 int apercu = -1;
 unsigned long finApercu = 0;
@@ -245,6 +260,42 @@ void charger() {
   if (prefs.getBytesLength("btc") == sizeof(plages)) prefs.getBytes("btc", plages, sizeof(plages));
   String n = prefs.getString("nom", "");
   if (n.length()) copier(nomReveil, sizeof(nomReveil), n);
+  if (prefs.getBytesLength("jrnl") == sizeof(journal)) {
+    prefs.getBytes("jrnl", journal, sizeof(journal));
+    journalPos = prefs.getUShort("jpos", 0) % NB_JOURNAL;
+    journalNb = min((int)prefs.getUShort("jnb", 0), NB_JOURNAL);
+  }
+}
+
+bool heureConnue();
+void journaliser(char ev, uint8_t info) {
+  Entree& e = journal[journalPos];
+  e.t = heureConnue() ? (uint32_t)time(nullptr) : 0;
+  e.mv = (uint16_t)batMv;
+  e.ev = ev;
+  e.info = info;
+  journalPos = (journalPos + 1) % NB_JOURNAL;
+  if (journalNb < NB_JOURNAL) journalNb++;
+  prefs.putBytes("jrnl", journal, sizeof(journal));
+  prefs.putUShort("jpos", journalPos);
+  prefs.putUShort("jnb", journalNb);
+}
+
+// texte d'une page du journal, plus récent d'abord : "D,marche_s,cause,usb,nb|t,mv,ev,info;..."
+String texteJournal(int page) {
+  String s = "D," + String(millis() / 1000) + "," + String((int)esp_reset_reason()) + ",";
+#if CONFIG_PM_ENABLE
+  extern bool verrouPris;
+  s += verrouPris ? "1" : "0";
+#else
+  s += "0";
+#endif
+  s += "," + String(journalNb) + "|";
+  for (int k = page * PAR_PAGE; k < min((int)journalNb, (page + 1) * PAR_PAGE); k++) {
+    const Entree& e = journal[(journalPos - 1 - k + 2 * NB_JOURNAL) % NB_JOURNAL];
+    s += String(e.t) + "," + String(e.mv) + "," + String(e.ev) + "," + String(e.info) + ";";
+  }
+  return s;
 }
 
 void enregistrer() {
@@ -389,6 +440,7 @@ void appliquer(const String& cle, const String& val) {
     apercu = (val == "r") ? ROUGE : (val == "o") ? ORANGE : (val == "v") ? VERT : -1;
     finApercu = millis() + 5000;
   }
+  else if (cle == "jp") pageJournal = constrain((int)n, 0, NB_JOURNAL / PAR_PAGE - 1);
   else if (cle == "pm") {                 // mesure de consommation : état imposé pendant 3 minutes
     apercu = (val == "e") ? ETEINT : (val == "r") ? ROUGE : (val == "o") ? ORANGE : (val == "v") ? VERT : -1;
     finApercu = millis() + 180000UL;
@@ -426,10 +478,15 @@ class MajCallbacks : public BLECharacteristicCallbacks {
   }
 };
 
+class JournalCallbacks : public BLECharacteristicCallbacks {
+  void onRead(BLECharacteristic* c) override { c->setValue(texteJournal(pageJournal).c_str()); }
+};
+
 class ServeurCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* s) override {
     connecte = true;
     derniereAction = millis();
+    debutConnexion = millis();
 #if ECONOMIE
     esp_bt_sleep_disable();             // connexion : radio éveillée, rythme tenu par le quartz
 #endif
@@ -437,6 +494,7 @@ class ServeurCallbacks : public BLEServerCallbacks {
   }
   void onDisconnect(BLEServer* s) override {
     connecte = false;
+    if (millis() - debutConnexion > 600000UL) journaliser('L', (uint8_t)min(255UL, (millis() - debutConnexion) / 60000UL));
 #if ECONOMIE
     esp_bt_sleep_enable();              // retour à la veille entre les annonces
 #endif
@@ -508,10 +566,20 @@ void initEnergie() {
   Serial.printf("Gestion d'énergie : %s\n", esp_err_to_name(err));
   esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb", &verrouUsb);
 }
+unsigned long dernierJournalUsb = 0;
 void surveillerUsb() {
   bool usb = usb_serial_jtag_is_connected();
+  bool avant = verrouPris;
   if (usb && !verrouPris) { esp_pm_lock_acquire(verrouUsb); verrouPris = true; }
   if (!usb && verrouPris) { esp_pm_lock_release(verrouUsb); verrouPris = false; }
+  if (verrouPris != avant) {
+    if (changementsUsb < 65535) changementsUsb++;
+    // au plus une ligne par heure dans le journal (le compteur garde le total)
+    if (dernierJournalUsb == 0 || millis() - dernierJournalUsb > 3600000UL) {
+      journaliser(verrouPris ? 'U' : 'u', 0);
+      dernierJournalUsb = millis();
+    }
+  }
 }
 #else
 void initEnergie() {}
@@ -550,7 +618,7 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   delay(500);
-  Serial.println("Réveil enfants v16");
+  Serial.println("Réveil enfants v17");
 
   initLed();
   ecrireLed(0, 0, 0);
@@ -566,6 +634,8 @@ void setup() {
 
   analogSetPinAttenuation(PIN_BAT, ADC_11db);
   mesurerBatterie();
+  journaliser('R', (uint8_t)esp_reset_reason());   // chaque démarrage, avec sa cause
+  prochainJournal = millis() + JOURNAL_MS;
 
   BLEDevice::init(nomReveil);
   String a = BLEDevice::getAddress().toString().c_str();
@@ -582,6 +652,8 @@ void setup() {
   BLECharacteristic* maj = service->createCharacteristic(
       OTA_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   maj->setCallbacks(new MajCallbacks());
+  BLECharacteristic* jrn = service->createCharacteristic(JOURNAL_UUID, BLECharacteristic::PROPERTY_READ);
+  jrn->setCallbacks(new JournalCallbacks());
   service->start();
 
   BLEAdvertising* pub = BLEDevice::getAdvertising();
@@ -596,6 +668,11 @@ void setup() {
 
 void loop() {
   if (redemarrage && millis() > redemarrage) redemarrerEnGardantLHeure();
+  if (millis() > prochainJournal) {
+    journaliser('P', (uint8_t)min(255, (int)changementsUsb));
+    changementsUsb = 0;
+    prochainJournal = millis() + JOURNAL_MS;
+  }
   if (millis() > prochaineMesure) {
     mesurerBatterie();
     prochaineMesure = millis() + 10000;
