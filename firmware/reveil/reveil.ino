@@ -1,4 +1,8 @@
-// Réveil enfants — v17
+// Réveil enfants — v18
+// v18 : protection batterie : sous 3,40 V, LED éteinte et veille profonde (contrôle toutes les 15 min,
+//       reprise au-dessus de 3,60 V, par exemple une fois en charge) : plus de redémarrages en boucle.
+//       Journal : relevé toutes les heures, 240 lignes (10 jours) ; les démarrages identiques à la suite
+//       tiennent sur une ligne avec un compteur. Mode mesure de consommation (pm) retiré.
 // v17 : journal de diagnostic gardé en mémoire (survit aux coupures) : tension toutes les 6 h,
 //       redémarrages (avec leur cause), passages en mode « USB branché, sans veille », connexions longues.
 //       Lecture par la 4e caractéristique (JOURNAL_UUID), page choisie par jp=0..2.
@@ -70,6 +74,7 @@
 #include <Preferences.h>
 #include <Update.h>
 #include "esp_ota_ops.h"
+#include "esp_sleep.h"
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
 #include "driver/ledc.h"
@@ -86,12 +91,16 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 17;
+const int VERSION = 18;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
 const float VERT_MAX_ORANGE = 0.4f;   // part de vert (en courant) quand le curseur de teinte est à 100
 const int BAT_BAS_MV = 3700, BAT_OK_MV = 3800, BAT_ABSENTE_MV = 3000;
+const int BAT_COUPURE_MV = 3400;    // en dessous : veille profonde pour protéger la batterie
+const int BAT_REPRISE_MV = 3600;    // au réveil de cette veille, il faut au moins cette tension pour repartir
+const int BAT_PRESENTE_MV = 1500;   // en dessous : pas de batterie (alimentation USB seule), pas de protection
+const uint64_t VEILLE_VIDE_US = 15ULL * 60ULL * 1000000ULL;
 
 const int PWM_BITS = 12;
 const int PWM_MAX = 4095;
@@ -125,9 +134,11 @@ enum Etat { ETEINT, ROUGE, ORANGE, VERT, INCONNU, MAJ };
 Preferences prefs;
 
 // ---------- Journal de diagnostic ----------
-struct Entree { uint32_t t; uint16_t mv; char ev; uint8_t info; };   // ev : R redémarrage, P relevé 6 h, U/u USB, L connexion longue
-const int NB_JOURNAL = 60, PAR_PAGE = 20;
-const unsigned long JOURNAL_MS = 6UL * 3600UL * 1000UL;
+// ev : R redémarrage, P relevé horaire, U/u USB, L connexion longue, B batterie vide (veille profonde)
+// nb : nombre d'événements identiques regroupés sur la ligne (démarrages en boucle)
+struct Entree { uint32_t t; uint16_t mv; char ev; uint8_t info; uint16_t nb; };
+const int NB_JOURNAL = 240, PAR_PAGE = 16;
+const unsigned long JOURNAL_MS = 3600UL * 1000UL;
 Entree journal[NB_JOURNAL];
 uint16_t journalPos = 0, journalNb = 0;
 int pageJournal = 0;
@@ -260,8 +271,9 @@ void charger() {
   if (prefs.getBytesLength("btc") == sizeof(plages)) prefs.getBytes("btc", plages, sizeof(plages));
   String n = prefs.getString("nom", "");
   if (n.length()) copier(nomReveil, sizeof(nomReveil), n);
-  if (prefs.getBytesLength("jrnl") == sizeof(journal)) {
-    prefs.getBytes("jrnl", journal, sizeof(journal));
+  if (prefs.isKey("jrnl")) prefs.remove("jrnl");     // ancien journal (v17) : autre format
+  if (prefs.getBytesLength("jrn2") == sizeof(journal)) {
+    prefs.getBytes("jrn2", journal, sizeof(journal));
     journalPos = prefs.getUShort("jpos", 0) % NB_JOURNAL;
     journalNb = min((int)prefs.getUShort("jnb", 0), NB_JOURNAL);
   }
@@ -269,19 +281,30 @@ void charger() {
 
 bool heureConnue();
 void journaliser(char ev, uint8_t info) {
+  // démarrage identique au précédent (boucle de redémarrages) : on compte sur la même ligne
+  if (journalNb && ev == 'R') {
+    Entree& d = journal[(journalPos - 1 + NB_JOURNAL) % NB_JOURNAL];
+    if (d.ev == 'R' && d.info == info) {
+      if (d.nb < 65535) d.nb++;
+      d.mv = (uint16_t)batMv;
+      prefs.putBytes("jrn2", journal, sizeof(journal));
+      return;
+    }
+  }
   Entree& e = journal[journalPos];
   e.t = heureConnue() ? (uint32_t)time(nullptr) : 0;
   e.mv = (uint16_t)batMv;
   e.ev = ev;
   e.info = info;
+  e.nb = 1;
   journalPos = (journalPos + 1) % NB_JOURNAL;
   if (journalNb < NB_JOURNAL) journalNb++;
-  prefs.putBytes("jrnl", journal, sizeof(journal));
+  prefs.putBytes("jrn2", journal, sizeof(journal));
   prefs.putUShort("jpos", journalPos);
   prefs.putUShort("jnb", journalNb);
 }
 
-// texte d'une page du journal, plus récent d'abord : "D,marche_s,cause,usb,nb|t,mv,ev,info;..."
+// texte d'une page du journal, plus récent d'abord : "D,marche_s,cause,usb,nb|t,mv,ev,info,nb;..."
 String texteJournal(int page) {
   String s = "D," + String(millis() / 1000) + "," + String((int)esp_reset_reason()) + ",";
 #if CONFIG_PM_ENABLE
@@ -293,7 +316,7 @@ String texteJournal(int page) {
   s += "," + String(journalNb) + "|";
   for (int k = page * PAR_PAGE; k < min((int)journalNb, (page + 1) * PAR_PAGE); k++) {
     const Entree& e = journal[(journalPos - 1 - k + 2 * NB_JOURNAL) % NB_JOURNAL];
-    s += String(e.t) + "," + String(e.mv) + "," + String(e.ev) + "," + String(e.info) + ";";
+    s += String(e.t) + "," + String(e.mv) + "," + String(e.ev) + "," + String(e.info) + "," + String(e.nb) + ";";
   }
   return s;
 }
@@ -441,10 +464,6 @@ void appliquer(const String& cle, const String& val) {
     finApercu = millis() + 5000;
   }
   else if (cle == "jp") pageJournal = constrain((int)n, 0, NB_JOURNAL / PAR_PAGE - 1);
-  else if (cle == "pm") {                 // mesure de consommation : état imposé pendant 3 minutes
-    apercu = (val == "e") ? ETEINT : (val == "r") ? ROUGE : (val == "o") ? ORANGE : (val == "v") ? VERT : -1;
-    finApercu = millis() + 180000UL;
-  }
 }
 
 class CaracCallbacks : public BLECharacteristicCallbacks {
@@ -610,6 +629,19 @@ void cible(Etat e, float out[3]) {
   }
 }
 
+// ---------- Protection de la batterie ----------
+
+// Batterie vide : LED éteinte, Bluetooth coupé, veille profonde (quelques dizaines de µA).
+// La puce se réveille toutes les 15 min pour revérifier (setup) et repart quand la batterie est rechargée.
+void dormirBatterieVide(bool noter) {
+  if (noter) journaliser('B', 0);
+  ecrireLed(0, 0, 0);
+  Serial.println("Batterie vide : veille profonde");
+  Serial.flush();
+  esp_sleep_enable_timer_wakeup(VEILLE_VIDE_US);
+  esp_deep_sleep_start();
+}
+
 // ---------- Programme ----------
 
 void setup() {
@@ -617,13 +649,21 @@ void setup() {
   esp_ota_mark_app_valid_cancel_rollback();
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
-  delay(500);
-  Serial.println("Réveil enfants v17");
 
   initLed();
   ecrireLed(0, 0, 0);
 
+  // batterie d'abord : si elle est vide, on se rendort tout de suite (pas de boucle de redémarrages)
   charger();
+  analogSetPinAttenuation(PIN_BAT, ADC_11db);
+  mesurerBatterie();
+  bool reveilVeille = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+  if (batMv > BAT_PRESENTE_MV && batMv < (reveilVeille ? BAT_REPRISE_MV : BAT_COUPURE_MV))
+    dormirBatterieVide(!reveilVeille);              // une seule ligne au journal, pas à chaque contrôle
+
+  delay(500);
+  Serial.println("Réveil enfants v18");
+
   appliquerFuseau();
   if (rtcMagie == RTC_MAGIE) {                  // redémarrage logiciel : on reprend l'heure d'avant
     struct timeval tv = {(time_t)rtcHeure + 1, 0};
@@ -632,8 +672,6 @@ void setup() {
   }
   rtcMagie = 0;
 
-  analogSetPinAttenuation(PIN_BAT, ADC_11db);
-  mesurerBatterie();
   journaliser('R', (uint8_t)esp_reset_reason());   // chaque démarrage, avec sa cause
   prochainJournal = millis() + JOURNAL_MS;
 
@@ -676,6 +714,7 @@ void loop() {
   if (millis() > prochaineMesure) {
     mesurerBatterie();
     prochaineMesure = millis() + 10000;
+    if (batMv > BAT_PRESENTE_MV && batMv < BAT_COUPURE_MV && majEtat != 1) dormirBatterieVide(true);
   }
   float c[3];
   Etat e = etatCourant();
