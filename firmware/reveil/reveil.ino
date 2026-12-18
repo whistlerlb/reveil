@@ -1,4 +1,7 @@
-// Réveil enfants — v18
+// Réveil enfants — v19
+// v19 : redémarrage d'entretien une fois par jour vers 14 h (LED éteinte, pas de sieste, pas de téléphone
+//       connecté), en gardant l'heure : un éventuel blocage du Bluetooth ne dure jamais plus d'un jour.
+//       Journal : le relevé horaire (Q) indique le nombre de connexions de l'heure écoulée.
 // v18 : protection batterie : sous 3,40 V, LED éteinte et veille profonde (contrôle toutes les 15 min,
 //       reprise au-dessus de 3,60 V, par exemple une fois en charge) : plus de redémarrages en boucle.
 //       Journal : relevé toutes les heures, 240 lignes (10 jours) ; les démarrages identiques à la suite
@@ -91,7 +94,7 @@ const int PIN_R = 5;  // D3
 const int PIN_G = 4;  // D2
 const int PIN_B = 3;  // D1
 const int PIN_BAT = 2;  // D0 (A0) : milieu du pont 220k / 220k depuis BAT+
-const int VERSION = 18;
+const int VERSION = 19;
 float batEtalon = 1.0f;          // correction propre à chaque carte (réglée depuis la page, 1 = mesure brute)
 char nomReveil[24] = "Reveil enfants";   // nom Bluetooth, propre à chaque réveil
 char adresse[12] = "";                    // fin de l'adresse Bluetooth, pour reconnaître les cartes
@@ -134,7 +137,7 @@ enum Etat { ETEINT, ROUGE, ORANGE, VERT, INCONNU, MAJ };
 Preferences prefs;
 
 // ---------- Journal de diagnostic ----------
-// ev : R redémarrage, P relevé horaire, U/u USB, L connexion longue, B batterie vide (veille profonde)
+// ev : R redémarrage (info 100 = entretien quotidien), P relevé horaire (v18), Q relevé horaire avec connexions (nb), U/u USB, L connexion longue, B batterie vide (veille profonde)
 // nb : nombre d'événements identiques regroupés sur la ligne (démarrages en boucle)
 struct Entree { uint32_t t; uint16_t mv; char ev; uint8_t info; uint16_t nb; };
 const int NB_JOURNAL = 240, PAR_PAGE = 16;
@@ -144,6 +147,7 @@ uint16_t journalPos = 0, journalNb = 0;
 int pageJournal = 0;
 unsigned long prochainJournal = 0;
 uint16_t changementsUsb = 0;          // passages USB depuis le dernier relevé
+uint16_t connexionsHeure = 0;         // connexions de téléphone depuis le dernier relevé
 unsigned long debutConnexion = 0;
 BLECharacteristic* carac = nullptr;
 int apercu = -1;
@@ -190,9 +194,10 @@ bool heureConnue() { return time(nullptr) > 1700000000; }
 RTC_NOINIT_ATTR uint32_t rtcMagie;
 RTC_NOINIT_ATTR uint32_t rtcHeure;
 const uint32_t RTC_MAGIE = 0x52455639;
-void redemarrerEnGardantLHeure() {
+const uint32_t RTC_MAGIE_ENTRETIEN = 0x5245564E;   // même chose, pour le redémarrage d'entretien quotidien
+void redemarrerEnGardantLHeure(bool entretien) {
   rtcHeure = (uint32_t)time(nullptr);
-  rtcMagie = heureConnue() ? RTC_MAGIE : 0;
+  rtcMagie = heureConnue() ? (entretien ? RTC_MAGIE_ENTRETIEN : RTC_MAGIE) : 0;
   ESP.restart();
 }
 
@@ -280,7 +285,7 @@ void charger() {
 }
 
 bool heureConnue();
-void journaliser(char ev, uint8_t info) {
+void journaliser(char ev, uint8_t info, uint16_t nb) {
   // démarrage identique au précédent (boucle de redémarrages) : on compte sur la même ligne
   if (journalNb && ev == 'R') {
     Entree& d = journal[(journalPos - 1 + NB_JOURNAL) % NB_JOURNAL];
@@ -296,7 +301,7 @@ void journaliser(char ev, uint8_t info) {
   e.mv = (uint16_t)batMv;
   e.ev = ev;
   e.info = info;
-  e.nb = 1;
+  e.nb = nb;
   journalPos = (journalPos + 1) % NB_JOURNAL;
   if (journalNb < NB_JOURNAL) journalNb++;
   prefs.putBytes("jrn2", journal, sizeof(journal));
@@ -504,6 +509,7 @@ class JournalCallbacks : public BLECharacteristicCallbacks {
 class ServeurCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* s) override {
     connecte = true;
+    if (connexionsHeure < 65535) connexionsHeure++;
     derniereAction = millis();
     debutConnexion = millis();
 #if ECONOMIE
@@ -513,7 +519,7 @@ class ServeurCallbacks : public BLEServerCallbacks {
   }
   void onDisconnect(BLEServer* s) override {
     connecte = false;
-    if (millis() - debutConnexion > 600000UL) journaliser('L', (uint8_t)min(255UL, (millis() - debutConnexion) / 60000UL));
+    if (millis() - debutConnexion > 600000UL) journaliser('L', (uint8_t)min(255UL, (millis() - debutConnexion) / 60000UL), 1);
 #if ECONOMIE
     esp_bt_sleep_enable();              // retour à la veille entre les annonces
 #endif
@@ -595,7 +601,7 @@ void surveillerUsb() {
     if (changementsUsb < 65535) changementsUsb++;
     // au plus une ligne par heure dans le journal (le compteur garde le total)
     if (dernierJournalUsb == 0 || millis() - dernierJournalUsb > 3600000UL) {
-      journaliser(verrouPris ? 'U' : 'u', 0);
+      journaliser(verrouPris ? 'U' : 'u', 0, 1);
       dernierJournalUsb = millis();
     }
   }
@@ -634,7 +640,7 @@ void cible(Etat e, float out[3]) {
 // Batterie vide : LED éteinte, Bluetooth coupé, veille profonde (quelques dizaines de µA).
 // La puce se réveille toutes les 15 min pour revérifier (setup) et repart quand la batterie est rechargée.
 void dormirBatterieVide(bool noter) {
-  if (noter) journaliser('B', 0);
+  if (noter) journaliser('B', 0, 1);
   ecrireLed(0, 0, 0);
   Serial.println("Batterie vide : veille profonde");
   Serial.flush();
@@ -665,14 +671,15 @@ void setup() {
   Serial.println("Réveil enfants v18");
 
   appliquerFuseau();
-  if (rtcMagie == RTC_MAGIE) {                  // redémarrage logiciel : on reprend l'heure d'avant
+  bool entretien = (rtcMagie == RTC_MAGIE_ENTRETIEN);
+  if (rtcMagie == RTC_MAGIE || entretien) {     // redémarrage logiciel : on reprend l'heure d'avant
     struct timeval tv = {(time_t)rtcHeure + 1, 0};
     settimeofday(&tv, nullptr);
     Serial.println("Heure reprise après redémarrage");
   }
   rtcMagie = 0;
 
-  journaliser('R', (uint8_t)esp_reset_reason());   // chaque démarrage, avec sa cause
+  journaliser('R', entretien ? 100 : (uint8_t)esp_reset_reason(), 1);   // chaque démarrage, avec sa cause
   prochainJournal = millis() + JOURNAL_MS;
 
   BLEDevice::init(nomReveil);
@@ -704,11 +711,30 @@ void setup() {
   initEnergie();
 }
 
+// Redémarrage d'entretien : une fois par jour vers 14 h, seulement si rien n'est en cours
+// (LED éteinte, pas de sieste ni d'aperçu, pas de téléphone, pas de mise à jour), et après 12 h de marche
+// au moins (donc une seule fois par jour). L'heure est gardée.
+unsigned long prochainEntretien = 0;
+void verifierEntretien() {
+  if (millis() < prochainEntretien) return;
+  prochainEntretien = millis() + 60000;
+  if (millis() < 12UL * 3600UL * 1000UL || !heureConnue() || connecte || majEtat == 1 || siesteFin || apercu >= 0) return;
+  if (etatCourant() != ETEINT || actuel[0] + actuel[1] + actuel[2] > 0.001f) return;
+  time_t t = time(nullptr);
+  struct tm tm;
+  localtime_r(&t, &tm);
+  if (tm.tm_hour != 14) return;
+  Serial.println("Redémarrage d'entretien");
+  redemarrerEnGardantLHeure(true);
+}
+
 void loop() {
-  if (redemarrage && millis() > redemarrage) redemarrerEnGardantLHeure();
+  if (redemarrage && millis() > redemarrage) redemarrerEnGardantLHeure(false);
+  verifierEntretien();
   if (millis() > prochainJournal) {
-    journaliser('P', (uint8_t)min(255, (int)changementsUsb));
+    journaliser('Q', (uint8_t)min(255, (int)changementsUsb), connexionsHeure);
     changementsUsb = 0;
+    connexionsHeure = 0;
     prochainJournal = millis() + JOURNAL_MS;
   }
   if (millis() > prochaineMesure) {

@@ -519,7 +519,7 @@ function onglet(nom) {
 const CAUSES = { 0: "inconnue", 1: "mise sous tension", 2: "bouton reset", 3: "redémarrage logiciel", 4: "plantage",
   5: "chien de garde (interruption)", 6: "chien de garde (tâche)", 7: "chien de garde", 8: "réveil de veille profonde",
   9: "tension trop basse", 11: "USB", 12: "JTAG" };
-const EVENEMENTS = { R: "Démarrage", P: "Relevé", B: "Batterie vide : veille profonde (LED éteinte)", U: "USB détecté : veille coupée", u: "USB retiré : veille rétablie", L: "Connexion longue" };
+const EVENEMENTS = { R: "Démarrage", P: "Relevé", Q: "Relevé", B: "Batterie vide : veille profonde (LED éteinte)", U: "USB détecté : veille coupée", u: "USB retiré : veille rétablie", L: "Connexion longue" };
 let journalTexte = "";
 function fmtDate(t) {
   if (!t) return "heure inconnue";
@@ -547,10 +547,11 @@ $("btnJournal").onclick = async () => {
       " · " + diag[4] + " lignes";
     const rows = lignes.map(([t, mv, ev, info, nb]) => {
       let quoi = EVENEMENTS[ev] || ev;
-      if (ev === "R") quoi += " (" + (CAUSES[+info] || "cause " + info) + ")";
-      if (ev === "P" && +info > 0) quoi += " · " + info + " passage(s) USB";
+      if (ev === "R") quoi += " (" + (+info === 100 ? "entretien quotidien" : CAUSES[+info] || "cause " + info) + ")";
+      if ((ev === "P" || ev === "Q") && +info > 0) quoi += " · " + info + " passage(s) USB";
       if (ev === "L") quoi += " (" + info + " min)";
-      if (+nb > 1) quoi += " ×" + nb;
+      if (ev === "Q") quoi += " · " + nb + " connexion" + (+nb > 1 ? "s" : "");
+      else if (+nb > 1) quoi += " ×" + nb;
       const v = (+mv / 1000).toFixed(2).replace(".", ",");
       return [fmtDate(+t), v + " V", +mv >= 3000 ? pourcent(+mv) + " %" : "—", quoi];
     });
